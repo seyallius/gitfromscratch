@@ -4,12 +4,6 @@ use std::path::PathBuf;
 
 pub(crate) mod command;
 
-/// Git directories.
-const GIT_DIR: &str = ".git";
-const GIT_OBJECT_DIR: &str = ".git/objects";
-const GIT_REF_DIR: &str = ".git/refs";
-const GIT_HEAD: &str = ".git/HEAD";
-
 /// Application arguments.
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -45,10 +39,10 @@ fn main() -> anyhow::Result<()> {
 
     match args.command {
         Command::Init => {
-            fs::create_dir(GIT_DIR)?;
-            fs::create_dir(format!("{GIT_OBJECT_DIR}"))?;
-            fs::create_dir(format!("{GIT_REF_DIR}"))?;
-            fs::write(format!("{GIT_HEAD}"), "ref: refs/heads/main\n")?;
+            fs::create_dir(".git")?;
+            fs::create_dir(".git/objects")?;
+            fs::create_dir(".git/refs")?;
+            fs::write(".git/HEAD", "ref: refs/heads/main\n")?;
             println!("Initialized git directory")
         }
         Command::CatFile {
