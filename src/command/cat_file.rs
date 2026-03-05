@@ -12,7 +12,7 @@ pub(crate) fn invoke(pretty_print: bool, object_hash: &str) -> anyhow::Result<()
         "object hash must be 40 characters long"
     );
 
-    let mut object = Object::read(object_hash).with_context(|| "Failed to read object")?;
+    let mut object = Object::read(object_hash).with_context(|| "failed to parse out blob object file")?;
     match object.kind {
         Kind::Blob => {
             let stdout = io::stdout();
