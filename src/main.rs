@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub(crate) mod command;
+pub(crate) mod objects;
 
 /// Application arguments.
 #[derive(Parser, Debug)]
@@ -32,6 +33,10 @@ enum Command {
 
         file_path: PathBuf,
     },
+
+    LsTree {
+        name_only: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -52,6 +57,7 @@ fn main() -> anyhow::Result<()> {
         Command::HashObject { write, file_path } => {
             command::hash_object::invoke(write, &file_path)?
         }
+        Command::LsTree { name_only } => command::ls_tree::invoke(name_only)?,
     }
 
     Ok(())
