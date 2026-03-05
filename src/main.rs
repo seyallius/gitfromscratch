@@ -39,6 +39,8 @@ enum Command {
         name_only: bool,
         tree_hash: String,
     },
+
+    WriteTree,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -59,7 +61,11 @@ fn main() -> anyhow::Result<()> {
         Command::HashObject { write, file_path } => {
             command::hash_object::invoke(write, &file_path)?
         }
-        Command::LsTree { name_only, tree_hash } => command::ls_tree::invoke(name_only, &tree_hash)?,
+        Command::LsTree {
+            name_only,
+            tree_hash,
+        } => command::ls_tree::invoke(name_only, &tree_hash)?,
+        Command::WriteTree => command::write_tree::invoke()?,
     }
 
     Ok(())
