@@ -1,6 +1,6 @@
 use crate::objects::Object;
 use anyhow::Context;
-use std::{io, io::Write, path::Path};
+use std::{io, path::Path};
 
 pub(crate) fn invoke(write: bool, file_path: &Path) -> anyhow::Result<()> {
     let object =

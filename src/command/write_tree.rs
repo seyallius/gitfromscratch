@@ -1,9 +1,11 @@
 use crate::objects::{Kind, Object, HASH_LEN};
 use anyhow::Context;
-use std::fs::File;
+use std::cmp::Ordering;
+use std::fs::{File, Metadata};
 use std::io::Cursor;
 use std::os::unix::fs::PermissionsExt;
-use std::{fs, path::Path};
+use std::{cmp, fs, path::Path};
+
 // --------------------------------------------- Public API ---------------------------------------------
 
 pub(crate) fn invoke() -> anyhow::Result<()> {
@@ -23,18 +25,57 @@ pub(crate) fn invoke() -> anyhow::Result<()> {
 fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
     let mut dir = fs::read_dir(path)
         .with_context(|| format!("failed to read directory {}", path.display()))?;
-    let mut tree_object_buf = Vec::new();
+
+    let mut sorted_entries = Vec::new();
     while let Some(entry) = dir.next() {
         let entry =
             entry.with_context(|| format!("invalid directory entry at {}", path.display()))?;
-
         let file_name = entry.file_name();
-        if file_name == ".git" {
-            continue;
-        }
         let meta = entry
             .metadata()
             .with_context(|| "failed to read file metadata")?;
+        sorted_entries.push((entry, file_name, meta));
+    }
+    sorted_entries.sort_unstable_by(|entry_a, entry_b| {
+        let a_bytes = &entry_a.1;
+        let a_bytes = a_bytes.as_encoded_bytes();
+
+        let b_bytes = &entry_b.1;
+        let b_bytes = b_bytes.as_encoded_bytes();
+
+        //note: git has a weird rule on name comparison
+        // https://github.com/git/git/blob/e09f1254c54329773904fe25d7c545a1fb4fa920/tree.c#L99
+        let common_len = cmp::min(a_bytes.len(), b_bytes.len());
+        match a_bytes[..common_len].cmp(&b_bytes[..common_len]) {
+            Ordering::Equal => {}
+            ordering => return ordering,
+        }
+
+        if a_bytes.len() == b_bytes.len() {
+            return Ordering::Equal;
+        }
+
+        fn character(bytes: &[u8], len: usize, metadata: Metadata) -> Option<u8> {
+            if let Some(c) = bytes.get(len) {
+                Some(*c)
+            } else if metadata.is_dir() {
+                Some(b'/')
+            } else {
+                None
+            }
+        }
+
+        let c1 = character(a_bytes, common_len, entry_a.2.clone());
+        let c2 = character(b_bytes, common_len, entry_b.2.clone());
+
+        c1.cmp(&c2)
+    });
+
+    let mut tree_object_buf = Vec::new();
+    for (entry, file_name, meta) in sorted_entries {
+        if file_name == ".git" {
+            continue;
+        }
         let mode = if meta.is_dir() {
             "40000" // dir permission
         } else if meta.is_symlink() {
