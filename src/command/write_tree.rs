@@ -5,9 +5,10 @@ use anyhow::Context;
 use std::{
     cmp,
     cmp::Ordering,
+    collections::HashSet,
     fs,
     fs::{File, Metadata},
-    io::Cursor,
+    io::{BufRead, BufReader, Cursor},
     os::unix::fs::PermissionsExt,
     path::Path,
 };
@@ -21,8 +22,8 @@ use std::{
 ///
 /// Bails if the directory is empty — Git also refuses to write an empty root tree.
 pub(crate) fn invoke() -> anyhow::Result<()> {
-    let Some(hash) =
-        write_tree_for(Path::new(".")).with_context(|| "failed to construct root tree object")?
+    let Some(hash) = write_tree_for(Path::new("."), &load_gitignore(Path::new(".gitignore")))
+        .with_context(|| "failed to construct root tree object")?
     else {
         anyhow::bail!("cannot write to empty tree");
     };
@@ -32,7 +33,35 @@ pub(crate) fn invoke() -> anyhow::Result<()> {
     Ok(())
 }
 
-// --------------------------------------------- Private ---------------------------------------------
+// --------------------------------------------- Private Helper Functions ---------------------------------------------
+
+/// Reads `.gitignore` and returns a set of patterns to skip.
+///
+/// Only handles simple name-based entries (no globs, no negations).
+/// Missing file is silently ignored — not every repo has one.
+fn load_gitignore(path: &Path) -> HashSet<String> {
+    let Ok(file) = File::open(path) else {
+        return HashSet::new();
+    };
+
+    BufReader::new(file)
+        .lines()
+        .filter_map(|l| l.ok())
+        .map(|l| l.trim().to_string())
+        // skip blank lines and comments
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        // strip trailing slashes so "target/" matches the dir name "target"
+        .map(|l| l.trim_end_matches('/').to_string())
+        .collect()
+}
+
+/// Returns true if this directory entry should be skipped.
+fn is_ignored(file_name: &std::ffi::OsStr, ignore: &HashSet<String>) -> bool {
+    file_name
+        .to_str()
+        .map(|name| ignore.contains(name))
+        .unwrap_or(false)
+}
 
 /// Recursively builds a Git tree object for the directory at `path`.
 ///
@@ -43,7 +72,7 @@ pub(crate) fn invoke() -> anyhow::Result<()> {
 /// 1. Read all directory entries.
 /// 2. Sort them using Git's custom comparator (see inline comments).
 /// 3. For each entry:
-///    - Skip `.git` entirely.
+///    - Skip `.git` and contents included in `.gitignore` entirely.
 ///    - Recurse into subdirectories; skip them if they produce no tree (empty).
 ///    - For files, write a blob object and record its hash.
 /// 4. Serialize all entries into the tree object binary format and write it.
@@ -52,7 +81,7 @@ pub(crate) fn invoke() -> anyhow::Result<()> {
 /// ```text
 /// "<mode> <name>\0<20-byte-raw-sha1>"
 /// ```
-fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
+fn write_tree_for(path: &Path, ignore: &HashSet<String>) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
     let mut dir = fs::read_dir(path)
         .with_context(|| format!("failed to read directory {}", path.display()))?;
 
@@ -61,6 +90,12 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
         let entry =
             entry.with_context(|| format!("invalid directory entry at {}", path.display()))?;
         let file_name = entry.file_name();
+
+        // Skip .git and anything listed in .gitignore
+        if file_name == ".git" || is_ignored(&file_name, ignore) {
+            continue;
+        }
+
         let meta = entry
             .metadata()
             .with_context(|| "failed to read file metadata")?;
@@ -92,7 +127,7 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
             return Ordering::Equal;
         }
 
-        /// Returns the byte at `len` in `bytes`, or `b'/'` if the entry is a directory
+        /// Returns the byte at `len` in `bytes`, or `b'/'` if the entry is a directory,
         /// and we've reached the end of its name (the virtual trailing slash).
         fn character(bytes: &[u8], len: usize, metadata: Metadata) -> Option<u8> {
             if let Some(c) = bytes.get(len) {
@@ -112,11 +147,6 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
 
     let mut tree_object_buf = Vec::new();
     for (entry, file_name, meta) in sorted_entries {
-        // Always skip the `.git` directory — it must never appear in the object store.
-        if file_name == ".git" {
-            continue;
-        }
-
         // Git mode strings encode both the file type and Unix permission bits.
         let mode = if meta.is_dir() {
             "40000" // directory (no permission bits for trees)
@@ -132,7 +162,8 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
 
         let hash = if meta.is_dir() {
             // Recurse: build the subtree first, then use its hash in this entry.
-            let Some(hash) = write_tree_for(&path)? else {
+            let Some(hash) = write_tree_for(&path, &load_gitignore(Path::new(".gitignore")))?
+            else {
                 // empty dir - skip same as git
                 continue;
             };
