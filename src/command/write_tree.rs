@@ -1,13 +1,25 @@
+//! write_tree.rs - Implements `git write-tree`: recursively snapshot the working directory as tree objects.
+
 use crate::objects::{Kind, Object, HASH_LEN};
 use anyhow::Context;
-use std::cmp::Ordering;
-use std::fs::{File, Metadata};
-use std::io::Cursor;
-use std::os::unix::fs::PermissionsExt;
-use std::{cmp, fs, path::Path};
+use std::{
+    cmp,
+    cmp::Ordering,
+    fs,
+    fs::{File, Metadata},
+    io::Cursor,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+};
 
 // --------------------------------------------- Public API ---------------------------------------------
 
+/// Entry point for the `write-tree` sub-command.
+///
+/// Recursively walks `.` (the current working directory), creates blob objects for
+/// every file, assembles them into tree objects bottom-up, and prints the root tree hash.
+///
+/// Bails if the directory is empty — Git also refuses to write an empty root tree.
 pub(crate) fn invoke() -> anyhow::Result<()> {
     let Some(hash) =
         write_tree_for(Path::new(".")).with_context(|| "failed to construct root tree object")?
@@ -22,6 +34,24 @@ pub(crate) fn invoke() -> anyhow::Result<()> {
 
 // --------------------------------------------- Private ---------------------------------------------
 
+/// Recursively builds a Git tree object for the directory at `path`.
+///
+/// Returns `None` if the directory is empty (or contains only `.git`), mirroring
+/// Git's behavior of silently skipping empty directories.
+///
+/// # Algorithm
+/// 1. Read all directory entries.
+/// 2. Sort them using Git's custom comparator (see inline comments).
+/// 3. For each entry:
+///    - Skip `.git` entirely.
+///    - Recurse into subdirectories; skip them if they produce no tree (empty).
+///    - For files, write a blob object and record its hash.
+/// 4. Serialize all entries into the tree object binary format and write it.
+///
+/// # Tree entry binary format
+/// ```text
+/// "<mode> <name>\0<20-byte-raw-sha1>"
+/// ```
 fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
     let mut dir = fs::read_dir(path)
         .with_context(|| format!("failed to read directory {}", path.display()))?;
@@ -36,6 +66,11 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
             .with_context(|| "failed to read file metadata")?;
         sorted_entries.push((entry, file_name, meta));
     }
+
+    //note: Git does NOT sort entries with a plain lexicographic comparator.
+    // Directories are compared as if they had a trailing `/`, which affects
+    // their position relative to files that share a common prefix.
+    // Reference: https://github.com/git/git/blob/e09f1254c54329773904fe25d7c545a1fb4fa920/tree.c#L99
     sorted_entries.sort_unstable_by(|entry_a, entry_b| {
         let a_bytes = &entry_a.1;
         let a_bytes = a_bytes.as_encoded_bytes();
@@ -51,17 +86,21 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
             ordering => return ordering,
         }
 
+        // Names share a common prefix — the tiebreaker is the "virtual" character
+        // after the shorter name: `/` for directories, nothing (None) for files.
         if a_bytes.len() == b_bytes.len() {
             return Ordering::Equal;
         }
 
+        /// Returns the byte at `len` in `bytes`, or `b'/'` if the entry is a directory
+        /// and we've reached the end of its name (the virtual trailing slash).
         fn character(bytes: &[u8], len: usize, metadata: Metadata) -> Option<u8> {
             if let Some(c) = bytes.get(len) {
                 Some(*c)
             } else if metadata.is_dir() {
                 Some(b'/')
             } else {
-                None
+                None // files have no virtual trailing character
             }
         }
 
@@ -73,26 +112,34 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
 
     let mut tree_object_buf = Vec::new();
     for (entry, file_name, meta) in sorted_entries {
+        // Always skip the `.git` directory — it must never appear in the object store.
         if file_name == ".git" {
             continue;
         }
+
+        // Git mode strings encode both the file type and Unix permission bits.
         let mode = if meta.is_dir() {
-            "40000" // dir permission
+            "40000" // directory (no permission bits for trees)
         } else if meta.is_symlink() {
-            "120000" // symlink permission
+            "120000" // symbolic link
         } else if (meta.permissions().mode() & 0o111) != 0 {
-            "100755" // executable file
+            "100755" // regular executable file
         } else {
-            "100644" // regular file
+            "100644" // regular non-executable file
         };
+
         let path = entry.path();
+
         let hash = if meta.is_dir() {
+            // Recurse: build the subtree first, then use its hash in this entry.
             let Some(hash) = write_tree_for(&path)? else {
                 // empty dir - skip same as git
                 continue;
             };
             hash
         } else {
+            // Write the file as a blob object and capture its hash.
+            // We stage to a temp file first so the final rename into `.git/objects` is atomic.
             let tmp = "temporary";
             let temp_file = File::create(tmp).with_context(|| {
                 format!(
@@ -105,6 +152,8 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
                 .write(temp_file)
                 .with_context(|| "failed to stream file into blob")?;
             let hash_hex = hex::encode(hash);
+
+            // Shard into a two-character prefix subdirectory, same as `write_to_objects`.
             fs::create_dir_all(format!(".git/objects/{}/", &hash_hex[..2])).with_context(|| {
                 format!(
                     "failed to create blob subdirectory of .git/objects {}",
@@ -119,19 +168,23 @@ fn write_tree_for(path: &Path) -> anyhow::Result<Option<[u8; HASH_LEN]>> {
             hash
         };
 
+        // Serialize this entry into the tree buffer.
+        // Format: "<mode> <name>\0<20-byte-raw-hash>"
         tree_object_buf.extend(mode.as_bytes()); // mode
         tree_object_buf.push(b' '); // space separator
         tree_object_buf.extend(file_name.as_encoded_bytes()); // file name
-        tree_object_buf.push(0); // null byte
-        tree_object_buf.extend(hash); // 20 char hash
+        tree_object_buf.push(0); // null byte terminator
+        tree_object_buf.extend(hash); // 20-byte raw SHA-1
     }
 
     if tree_object_buf.is_empty() {
         Ok(None)
     } else {
+        // Wrap the serialized entries in an Object and persist it to `.git/objects`.
         let object = Object {
             kind: Kind::Tree,
             expected_size: tree_object_buf.len() as u64,
+            // Cursor<Vec<u8>> implements Read, so we can stream it through the writer.
             reader: Cursor::new(tree_object_buf),
         };
         let hash = object

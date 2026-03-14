@@ -1,11 +1,14 @@
+//! main.rs - Entry point and CLI argument definitions for the git-from-scratch implementation.
+
 use clap::{Parser, Subcommand};
-use std::fs;
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
 pub(crate) mod command;
 pub(crate) mod objects;
 
-/// Application arguments.
+/// Top-level CLI arguments parsed by clap.
+///
+/// Every invocation must provide exactly one subcommand (e.g. `init`, `cat-file`).
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
@@ -13,33 +16,55 @@ struct Args {
     command: Command,
 }
 
-/// Git sub commands (init, add, commit, push, etc.)
+/// All supported git sub-commands.
+///
+/// Each variant maps 1-to-1 to a module under `src/command/`.
+/// New commands should be added here and dispatched in `main`.
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Initialize a new git repository.
+    /// Initialize a new git repository by creating the `.git` skeleton.
     Init,
 
-    /// Cat file contents in object.
+    /// Print the contents (or metadata) of a git object by its hash.
+    ///
+    /// Equivalent to `git cat-file -p <hash>`.
     CatFile {
+        /// Pretty-print the object contents. Currently, the only supported mode.
         #[clap(short = 'p')]
         pretty_print: bool,
 
+        /// The 40-character hex SHA-1 hash of the object to inspect.
         object_hash: String,
     },
 
+    /// Compute the SHA-1 hash of a file and optionally store it as a blob object.
+    ///
+    /// Equivalent to `git hash-object [-w] <file>`.
     HashObject {
+        /// If set, write the blob object into `.git/objects` in addition to printing the hash.
         #[clap(short = 'w')]
         write: bool,
 
+        /// Path to the file to hash.
         file_path: PathBuf,
     },
 
+    /// List the contents of a tree object.
+    ///
+    /// Equivalent to `git ls-tree [--name-only] <tree-hash>`.
     LsTree {
+        /// Print only file/directory names, omitting mode, type, and hash columns.
         #[clap(long)]
         name_only: bool,
+
+        /// The 40-character hex SHA-1 hash of the tree object to list.
         tree_hash: String,
     },
 
+    /// Recursively write the current working directory as a tree object.
+    ///
+    /// Equivalent to `git write-tree`. Walks the directory, creates blob objects for
+    /// all files, and assembles them into nested tree objects, printing the root hash.
     WriteTree,
 }
 
@@ -48,9 +73,11 @@ fn main() -> anyhow::Result<()> {
 
     match args.command {
         Command::Init => {
+            // Create the minimal `.git` directory structure that Git expects.
             fs::create_dir(".git")?;
             fs::create_dir(".git/objects")?;
             fs::create_dir(".git/refs")?;
+            // Point HEAD at `main` — modern Git default branch name.
             fs::write(".git/HEAD", "ref: refs/heads/main\n")?;
             println!("Initialized git directory")
         }
