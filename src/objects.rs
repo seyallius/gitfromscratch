@@ -135,7 +135,7 @@ impl Object<()> {
 
         let Some((kind, _)) = header.split_once(' ') else {
             anyhow::bail!(
-                "corrupted .git/objects! header doesn't start with a known known kind: '{header}'"
+                "corrupted .git/objects header doesn't start with a known known kind: '{header}'"
             )
         };
 
@@ -148,8 +148,8 @@ impl Object<()> {
 
         // Re-parse the size from the part after the kind prefix.
         // We strip the kind prefix (e.g. "blob ") to isolate the numeric size string.
-        let Some(size) = header.strip_prefix("blob ") else {
-            anyhow::bail!("corrupted .git/objects! header doesn't start with 'blob ': '{header}'")
+        let Some(size) = header.strip_prefix(&format!("{kind} ")) else {
+            anyhow::bail!("corrupted .git/objects header doesn't match kind '{kind}': '{header}'")
         };
         let size = size
             .parse::<u64>()
