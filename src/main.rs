@@ -66,6 +66,22 @@ enum Command {
     /// Equivalent to `git write-tree`. Walks the directory, creates blob objects for
     /// all files, and assembles them into nested tree objects, printing the root hash.
     WriteTree,
+
+    /// Create a new commit object from a tree hash, optional parent, and message.
+    ///
+    /// Equivalent to `git commit-tree <tree-hash> -p <parent> -m <message>`.
+    CommitTree {
+        /// The commit message describing this snapshot.
+        #[clap(short = 'm')]
+        message: String,
+
+        /// Optional parent commit hash to chain history. Omit for root commits.
+        #[clap(short = 'p')]
+        parent_hash: Option<String>,
+
+        /// The 40-character hex SHA-1 hash of the tree object this commit points to.
+        tree_hash: String,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -93,6 +109,11 @@ fn main() -> anyhow::Result<()> {
             tree_hash,
         } => command::ls_tree::invoke(name_only, &tree_hash)?,
         Command::WriteTree => command::write_tree::invoke()?,
+        Command::CommitTree {
+            message,
+            parent_hash,
+            tree_hash,
+        } => command::commit_tree::invoke(message, tree_hash, parent_hash)?,
     }
 
     Ok(())

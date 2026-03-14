@@ -66,6 +66,7 @@ impl TestRepo {
     }
 
     /// Asserts that our binary's stdout matches real git's stdout exactly.
+    #[allow(dead_code)]
     pub fn assert_same_stdout(&self, our_args: &[&str], git_args: &[&str]) {
         let ours = self.run_ours(our_args);
         let theirs = self.run_git(git_args);
